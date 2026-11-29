@@ -13,7 +13,7 @@ print(f"Ngày: {selected_date} | đọc {len(file_paths)} tệp")
 message_counts, missing_event_time_counts = Counter(), Counter()
 symbols_by_topic = defaultdict(set)
 first_time, last_time = {}, {}
-callback_delays = []            # giây, từ lúc SDK nhận đến lúc collector xử lý (cùng một đồng hồ nên không bị lệch giờ)
+callback_delays = []            
 invalid_line_count = 0
 
 for file_path in file_paths:
