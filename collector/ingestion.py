@@ -21,7 +21,7 @@ ENCODING = os.getenv("DNSE_ENCODING", "msgpack")
 BOARD_ID, SILENCE_LIMIT, VN_TZ = "G1", 180, ZoneInfo("Asia/Ho_Chi_Minh")
 MAX_CONNECTIONS = 9
 STREAMS_PER_CONNECTION = 200
-DEFAULT_SYMBOLS_FILE = Path("config/vn100.txt")
+DEFAULT_SYMBOLS_FILE = Path("config/hose_stocks.txt")
 
 
 def foreign_time(text):
@@ -34,8 +34,7 @@ TOPICS = {
     "trade":           ("subscribe_trades", "on_trade", {"board_id": BOARD_ID}, "time", safe_to_utc_iso_string),
     "ohlc_1_minute":   ("subscribe_ohlc", "on_ohlc", {"resolution": "1"}, "time", safe_to_utc_iso_string),
     "quote":           ("subscribe_quotes", "on_quote", {"board_id": BOARD_ID}, "time", safe_to_utc_iso_string),
-    "foreign_trading": ("subscribe_foreign_trading", "on_trade", {"board_id": BOARD_ID}, "transactTime", foreign_time),
-    "expected_price":  ("subscribe_expected_price", "on_expected_price", {"board_id": BOARD_ID}, "time", safe_to_utc_iso_string),
+    "foreign_trading": ("subscribe_foreign_trading", "on_trade", {"board_id": BOARD_ID}, "transactTime", foreign_time)
 }
 
 raw_writer = RawWriter("dnse")
