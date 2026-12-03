@@ -23,7 +23,7 @@ def main():
     try:
         while True:
             rows, errors = [], []
-            for msg in consumer.consume(500, 1.0):          # tối đa 500 message hoặc chờ 1 giây
+            for msg in consumer.consume(500, 1.0):          
                 if msg.error():
                     log.error(msg.error())
                     continue
