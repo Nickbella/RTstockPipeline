@@ -1,0 +1,79 @@
+from datetime import datetime
+
+QUOTE_SQL = """
+INSERT INTO gold.fact_quote_1m (symbol, bucket, trading_date, last_time_vn, bid_price, bid_qty,
+    offer_price, offer_qty, mid_price, spread, spread_bps, bid_depth, offer_depth, depth_imbalance)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (symbol, bucket) DO UPDATE SET
+    last_time_vn = EXCLUDED.last_time_vn, bid_price = EXCLUDED.bid_price, bid_qty = EXCLUDED.bid_qty,
+    offer_price = EXCLUDED.offer_price, offer_qty = EXCLUDED.offer_qty, mid_price = EXCLUDED.mid_price,
+    spread = EXCLUDED.spread, spread_bps = EXCLUDED.spread_bps, bid_depth = EXCLUDED.bid_depth,
+    offer_depth = EXCLUDED.offer_depth, depth_imbalance = EXCLUDED.depth_imbalance
+WHERE gold.fact_quote_1m.last_time_vn <= EXCLUDED.last_time_vn
+"""
+
+FOREIGN_SQL = """
+INSERT INTO gold.fact_foreign_flow_1m (symbol, bucket, trading_date, investor_type, last_time_vn,
+    total_buy_volume, total_buy_amount, total_sell_volume, total_sell_amount,
+    order_limit_qty, buy_possible_qty)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (symbol, bucket, investor_type) DO UPDATE SET
+    last_time_vn = EXCLUDED.last_time_vn,
+    total_buy_volume = EXCLUDED.total_buy_volume, total_buy_amount = EXCLUDED.total_buy_amount,
+    total_sell_volume = EXCLUDED.total_sell_volume, total_sell_amount = EXCLUDED.total_sell_amount,
+    order_limit_qty = EXCLUDED.order_limit_qty, buy_possible_qty = EXCLUDED.buy_possible_qty
+WHERE gold.fact_foreign_flow_1m.last_time_vn <= EXCLUDED.last_time_vn
+"""
+
+
+def _minute(moment):
+    return moment.replace(second=0, microsecond=0)
+
+
+def _latest_per_key(rows, key_of):
+    latest = {}
+    for row in rows:
+        moment = datetime.fromisoformat(row["time_vn"])
+        key = key_of(row, _minute(moment))
+        if key not in latest or moment >= latest[key][0]:
+            latest[key] = (moment, row)
+    return latest.values()
+
+
+def _quote_values(moment, row):
+    bid, offer = row.get("bid_price_1"), row.get("offer_price_1")
+    bid_depth = sum(row.get(f"bid_qty_{i}") or 0 for i in (1, 2, 3))
+    offer_depth = sum(row.get(f"offer_qty_{i}") or 0 for i in (1, 2, 3))
+    both = bid is not None and offer is not None
+    mid = (bid + offer) / 2 if both else None
+    spread = offer - bid if both else None
+    spread_bps = round(spread / mid * 10_000, 2) if both and mid else None
+    total = bid_depth + offer_depth
+    imbalance = round((bid_depth - offer_depth) / total, 4) if total else None
+    bucket = _minute(moment)
+    return (row["symbol"], bucket, bucket.date(), moment, bid, row.get("bid_qty_1"),
+            offer, row.get("offer_qty_1"), mid, spread, spread_bps,
+            bid_depth, offer_depth, imbalance)
+
+
+def _foreign_values(moment, row):
+    bucket = _minute(moment)
+    return (row["symbol"], bucket, bucket.date(), row.get("investor_type", ""), moment,
+            row.get("total_buy_volume"), row.get("total_buy_amount"),
+            row.get("total_sell_volume"), row.get("total_sell_amount"),
+            row.get("order_limit_qty"), row.get("buy_possible_qty"))
+
+
+def write_snapshots(connection, rows):
+    quotes = [r for r in rows if r["topic"] == "quote"]
+    foreign = [r for r in rows if r["topic"] == "foreign_trading"]
+    if not (quotes or foreign):
+        return
+    with connection.cursor() as cursor:
+        if quotes:
+            latest = _latest_per_key(quotes, lambda r, minute: (r["symbol"], minute))
+            cursor.executemany(QUOTE_SQL, [_quote_values(m, r) for m, r in latest])
+        if foreign:
+            latest = _latest_per_key(
+                foreign, lambda r, minute: (r["symbol"], minute, r.get("investor_type", "")))
+            cursor.executemany(FOREIGN_SQL, [_foreign_values(m, r) for m, r in latest])
