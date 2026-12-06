@@ -9,11 +9,13 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY collectors/ ./collectors/
+COPY collector/ ./collector/
+COPY consumer/ ./consumer/
+COPY rdbms/ ./rdbms/
 COPY utils/ ./utils/
 COPY config/ ./config/
 
 RUN useradd -m appuser && mkdir -p data && chown appuser:appuser data
 USER appuser
 
-CMD ["python", "-u", "-m", "collectors.dnse_ingestion_2", "--until", "15:05"]
+CMD ["python", "-u", "-m", "collector.ingestion", "--until", "15:05"]
