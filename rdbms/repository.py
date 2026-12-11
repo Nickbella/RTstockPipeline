@@ -1,6 +1,6 @@
 from psycopg.types.json import Jsonb
 
-from rdbms.schema import schema
+from rdbms.silver_schema import schema, table, SILVER
 
 
 def save(conn, rows, errors):
@@ -12,7 +12,9 @@ def save(conn, rows, errors):
     with conn.transaction(), conn.cursor() as cur:
         for topic, group in by_topic.items():
             cols = list(schema(topic))
-            cur.executemany(f"INSERT INTO {topic} ({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))}) "
-                            f"ON CONFLICT DO NOTHING", [[r.get(c) for c in cols] for r in group])
-        cur.executemany("INSERT INTO error_records (kafka_topic, kafka_partition, kafka_offset, error, content) "
+            cur.executemany(f"INSERT INTO {table(topic)} ({','.join(cols)}) "
+                            f"VALUES ({','.join(['%s'] * len(cols))}) ON CONFLICT DO NOTHING",
+                            [[r.get(c) for c in cols] for r in group])
+        cur.executemany(f"INSERT INTO {SILVER}.error_records "
+                        "(kafka_topic, kafka_partition, kafka_offset, error, content) "
                         "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING", errors)

@@ -77,6 +77,20 @@ services:
         condition: service_healthy
     volumes:
       - ./data:/app/data
+    
+  archiver:
+    build: .
+    command: python -u -m consumer.archiver
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      kafka:
+        condition: service_started
+      db:
+        condition: service_healthy
 
 volumes:
   pgdata:

@@ -4,26 +4,29 @@ from dotenv import load_dotenv
 from confluent_kafka import Consumer
 
 load_dotenv()
-from consumer.candles import CandleBuilder
 from consumer.normalizer import normalize
 from rdbms import RAW_TOPICS, connect, create_tables, save
+from rdbms.gold_layer import CandleBuilder, create_gold, write_snapshots
 from utils.kafka_writer import to_kafka_topic_name
 
 log = logging.getLogger("dnse.archiver")
+GROUP_ID = os.getenv("ARCHIVER_GROUP_ID", "dnse-db-writer")   # đổi tên (vd dnse-db-writer-v2) để replay từ đầu Kafka
+
 
 def main():
     logging.basicConfig(level=logging.INFO)
     conn, total = connect(), 0
-    create_tables(conn)
-    builder = CandleBuilder(conn)                   
+    create_tables(conn)                              # Silver
+    create_gold(conn)                                # Gold: bảng, hypertable, cagg, view
+    builder = CandleBuilder(conn)
     consumer = Consumer({"bootstrap.servers": os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"),
-                         "group.id": "dnse-db-writer", "enable.auto.commit": False,
+                         "group.id": GROUP_ID, "enable.auto.commit": False,
                          "auto.offset.reset": "earliest"})
     consumer.subscribe([to_kafka_topic_name(t) for t in RAW_TOPICS])
     try:
         while True:
             rows, errors = [], []
-            for msg in consumer.consume(500, 1.0):          
+            for msg in consumer.consume(500, 1.0):
                 if msg.error():
                     log.error(msg.error())
                     continue
@@ -46,9 +49,10 @@ def main():
 
             while True:                                      # lỗi kết nối DB: thử lại, KHÔNG commit offset
                 try:
-                    with conn.transaction():                 # trade + nến cùng một transaction
+                    with conn.transaction():                 # Silver + nến + snapshot cùng một transaction
                         save(conn, rows, errors)
                         builder.write(conn)
+                        write_snapshots(conn, rows)
                     break
                 except psycopg.OperationalError as error:
                     log.error("DB lỗi: %s", error)
