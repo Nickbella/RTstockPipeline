@@ -1,6 +1,10 @@
+import logging
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
-from decimal import Decimal
+
+log = logging.getLogger(__name__)
+BIGINT_MAX = 2**63 - 1
 
 VN = ZoneInfo("Asia/Ho_Chi_Minh")
 
@@ -66,12 +70,30 @@ def _quote_values(moment, row):
             bid_depth, offer_depth, imbalance)
 
 
+def _foreign_number(row, field):
+    """Keep the original in Silver and flag unusable integers in Gold."""
+    raw = row.get(field)
+    if raw is None:
+        return None
+    # Nonnegative cumulative totals also keep generated buy - sell within bigint.
+    lower = 0 if field.startswith("total_") else -2**63
+    try:
+        value = Decimal(str(raw))
+        if value.is_finite() and lower <= value <= BIGINT_MAX and value == value.to_integral_value():
+            return int(value)
+    except InvalidOperation:
+        pass
+    log.warning("Gold NULL: symbol=%s time=%s field=%s value=%r",
+                row["symbol"], row["time"], field, raw)
+    return None
+
+
 def _foreign_values(moment, row):
     bucket = _minute(moment)
-    return (row["symbol"], bucket, bucket.date(), row.get("investor_type", ""), moment,
-            row.get("total_buy_volume"), row.get("total_buy_amount"),
-            row.get("total_sell_volume"), row.get("total_sell_amount"),
-            row.get("order_limit_qty"), row.get("buy_possible_qty"))
+    fields = ("total_buy_volume", "total_buy_amount", "total_sell_volume",
+              "total_sell_amount", "order_limit_qty", "buy_possible_qty")
+    values = tuple(_foreign_number(row, field) for field in fields)
+    return (row["symbol"], bucket, bucket.date(), row.get("investor_type", ""), moment, *values)
 
 
 def snapshot_fields(row):
