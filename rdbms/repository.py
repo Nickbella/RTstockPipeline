@@ -7,7 +7,7 @@ def save(conn, rows, errors):
     by_topic = {}
     for row in rows:
         if "data" in row:
-            row["data"] = Jsonb(row["data"])
+            row = {**row, "data": Jsonb(row["data"])}
         by_topic.setdefault(row["topic"], []).append(row)
     with conn.transaction(), conn.cursor() as cur:
         for topic, group in by_topic.items():

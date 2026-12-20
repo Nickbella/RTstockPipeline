@@ -42,7 +42,7 @@ ORDER BY symbol, bucket
 FOREIGN = f"""
 WITH raw AS (
     SELECT symbol, date_trunc('minute', time) AS bucket, time, data,
-           coalesce(data->>'investorType', data->>'investor_type', '') AS investor_type,
+           coalesce(data->>'foreignInvestorTypeCode', data->>'investorType', data->>'investor_type', '') AS investor_type,
            received_time, kafka_partition, kafka_offset
     FROM silver.foreign_trading WHERE {DAY}
 ), source AS (
@@ -146,7 +146,8 @@ class Report:
                     camel = "total" + side.title() + unit.title()
                     value = row[name]
                     try:
-                        expected = Decimal(str(data.get(camel, data.get(name))))
+                        source = "total" + side.title() + "TradedAmount" if unit == "amount" else camel
+                        expected = Decimal(str(data.get(source, data.get(camel, data.get(name)))))
                     except InvalidOperation:
                         self.issue("foreign_unmapped_" + name, row, key[1])
                     else:

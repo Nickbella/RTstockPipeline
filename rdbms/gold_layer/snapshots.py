@@ -1,5 +1,6 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from decimal import Decimal
 
 VN = ZoneInfo("Asia/Ho_Chi_Minh")
 
@@ -73,9 +74,42 @@ def _foreign_values(moment, row):
             row.get("order_limit_qty"), row.get("buy_possible_qty"))
 
 
+def snapshot_fields(row):
+    """Map Silver JSONB to Gold, retaining legacy flattened rows and DNSE units."""
+    data = row.get("data")
+    if not isinstance(data, dict):
+        return row
+    fields = row.copy()
+    if row["topic"] == "foreign_trading":
+        investor = data.get("foreignInvestorTypeCode", data.get("investorType", data.get("investor_type")))
+        if investor is not None:
+            fields["investor_type"] = str(investor)
+        for target, source in (
+            ("total_buy_volume", "totalBuyVolume"),
+            ("total_sell_volume", "totalSellVolume"),
+            ("total_buy_amount", "totalBuyTradedAmount"),
+            ("total_sell_amount", "totalSellTradedAmount"),
+            ("order_limit_qty", "foreignerOrderLimitQuantity"),
+            ("buy_possible_qty", "foreignerBuyPossibleQuantity"),
+        ):
+            value = data.get(source, data.get(target))
+            if value is not None:
+                fields[target] = value
+    else:
+        for side in ("bid", "offer"):
+            for index, level in enumerate((data.get(side) or [])[:3], 1):
+                if not isinstance(level, dict):
+                    continue
+                if level.get("price") is not None:
+                    fields[f"{side}_price_{index}"] = Decimal(str(level["price"]))
+                if level.get("quantity") is not None:
+                    fields[f"{side}_qty_{index}"] = int(level["quantity"])
+    return fields
+
+
 def write_snapshots(connection, rows):
-    quotes = [r for r in rows if r["topic"] == "quote"]
-    foreign = [r for r in rows if r["topic"] == "foreign_trading"]
+    quotes = [snapshot_fields(r) for r in rows if r["topic"] == "quote"]
+    foreign = [snapshot_fields(r) for r in rows if r["topic"] == "foreign_trading"]
     if not (quotes or foreign):
         return
     with connection.cursor() as cursor:
