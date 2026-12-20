@@ -166,18 +166,74 @@ class Report:
             self.errors["no_foreign"] += 1
 
 
+SILVER_FIELDS = "symbol time trading_date time_source received_time"
+GOLD_FIELDS = "symbol bucket trading_date"
+REQUIRED = {
+    "silver.trade": SILVER_FIELDS,
+    "silver.ohlc_1_minute": SILVER_FIELDS + " open high low close volume last_updated kafka_partition kafka_offset",
+    "silver.foreign_trading": SILVER_FIELDS + " data kafka_partition kafka_offset",
+    "gold.fact_candle_1m": GOLD_FIELDS + " open high low close volume",
+    "gold.fact_order_flow_1m": GOLD_FIELDS + " buy_volume sell_volume unknown_volume",
+    "gold.v_order_flow_1m": GOLD_FIELDS + " delta cvd",
+    "gold.fact_foreign_flow_1m": GOLD_FIELDS + " investor_type last_time total_buy_volume total_sell_volume"
+                                             " total_buy_amount total_sell_amount",
+    "gold.v_foreign_flow_1m": GOLD_FIELDS + " investor_type buy_volume sell_volume buy_amount sell_amount"
+                                          " net_volume net_amount",
+}
+
+
+def inspect_schema(conn, verbose):
+    identity = conn.execute("""
+        SELECT current_database() AS database, current_user AS role,
+               inet_server_addr()::text AS server, inet_server_port() AS port
+    """).fetchone()
+    print("PostgreSQL", identity)
+    columns = defaultdict(dict)
+    for row in conn.execute("""
+        SELECT table_schema, table_name, column_name, data_type
+        FROM information_schema.columns WHERE table_schema IN ('silver','gold')
+        ORDER BY table_schema, table_name, ordinal_position
+    """):
+        table = row["table_schema"] + "." + row["table_name"]
+        columns[table][row["column_name"]] = row["data_type"]
+
+    incompatible = False
+    warnings = 0
+    for table, fields in REQUIRED.items():
+        actual = columns.get(table)
+        if not actual:
+            print("Không thấy bảng/view hoặc thiếu quyền:", table)
+            incompatible = True
+            continue
+        missing = set(fields.split()) - actual.keys()
+        if missing:
+            print(table, "thiếu cột:", ", ".join(sorted(missing)))
+            incompatible = True
+        if verbose or missing:
+            print(table, ", ".join(f"{key} ({kind})" for key, kind in actual.items()))
+    for table, fields in columns.items():
+        for field in ("time", "bucket", "received_time", "sdk_time", "last_time", "updated_at"):
+            if field in fields and fields[field] != "timestamp with time zone":
+                warnings += 1
+                if table in REQUIRED and field in REQUIRED[table].split():
+                    print(f"{table}.{field} cần timestamptz, hiện là {fields[field]}")
+                    incompatible = True
+    if warnings:
+        print("Số cột thời gian khác timestamptz trong Silver/Gold:", warnings)
+    if incompatible:
+        print("Tạm dừng đối soát. Kiểm tra kết nối, quyền đọc và phiên bản schema.")
+        return 2
+    return int(bool(warnings))
+
+
 def validate(conn, day, symbol):
+    schema_status = inspect_schema(conn, verbose=day is None)
+    if day is None or schema_status == 2:
+        return schema_status
     start = datetime.combine(day, time.min, VN)
     params = dict(start=start, end=start + timedelta(days=1), day=day, symbol=symbol)
     report = Report()
-    columns = conn.execute("""
-        SELECT table_schema, table_name, column_name FROM information_schema.columns
-        WHERE table_schema IN ('silver','gold') AND column_name IN
-        ('time','bucket','received_time','sdk_time','last_time','updated_at')
-        AND data_type <> 'timestamp with time zone'
-    """).fetchall()
-    for col in columns:
-        print("Expected timestamptz", col)
+    if schema_status:
         report.errors["timestamp_type"] += 1
 
     for table in ("silver.trade", "silver.ohlc_1_minute", "silver.foreign_trading",
@@ -213,7 +269,9 @@ def validate(conn, day, symbol):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--date", type=date.fromisoformat, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--date", type=date.fromisoformat)
+    mode.add_argument("--schema-only", action="store_true", help="Chỉ in kết nối và cấu trúc bảng/view")
     parser.add_argument("--symbol", type=str.upper)
     args = parser.parse_args()
     if not os.getenv("DATABASE_URL"):
