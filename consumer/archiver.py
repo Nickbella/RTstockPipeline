@@ -23,6 +23,7 @@ def main():
                          "group.id": GROUP_ID, "enable.auto.commit": False,
                          "auto.offset.reset": "earliest"})
     consumer.subscribe([to_kafka_topic_name(t) for t in RAW_TOPICS])
+    reported_late = 0
     try:
         while True:
             rows, errors = [], []
@@ -62,6 +63,10 @@ def main():
             total += len(rows)
             log.info("Ghi %d dòng sạch, %d lỗi (tổng sạch %d), nến trong RAM %d",
                      len(rows), len(errors), total, len(builder.candles))
+            if builder.late_trade_count != reported_late:    # trade đến quá muộn bị bỏ -> Gold thiếu volume
+                log.warning("Đã bỏ %d trade đến muộn (tăng thêm %d)", builder.late_trade_count,
+                            builder.late_trade_count - reported_late)
+                reported_late = builder.late_trade_count
     except KeyboardInterrupt:
         pass
     finally:
