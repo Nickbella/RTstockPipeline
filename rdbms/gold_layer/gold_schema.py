@@ -1,5 +1,13 @@
-SYMBOL_BASKET = "in_vn100"      
+import re
 
+SYMBOL_BASKET = "in_vn100"
+
+# Quy ước thời gian: mọi thời điểm là timestamptz (UTC thực), trading_date là ngày theo giờ VN.
+# Mốc nửa đêm giờ VN của một ngày giao dịch (dùng cho các view khung ngày):
+DAY_TS = "(trading_date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')"
+
+# fact_order_flow_1m chỉ giữ dữ kiện đã phân loại (buy/sell/unknown) vì tick rule cần trạng thái
+# theo từng giao dịch. Delta và CVD là chỉ số suy ra, tính trong view gold.v_order_flow_*.
 TABLES = [
     """CREATE TABLE IF NOT EXISTS gold.dim_symbol (
            symbol     text PRIMARY KEY,
@@ -12,33 +20,31 @@ TABLES = [
            is_trading_day boolean NOT NULL,
            note           text)""",
     """CREATE TABLE IF NOT EXISTS gold.fact_candle_1m (
-           symbol       text      NOT NULL,
-           bucket       timestamp NOT NULL,
-           trading_date date      NOT NULL,
+           symbol       text        NOT NULL,
+           bucket       timestamptz NOT NULL,
+           trading_date date        NOT NULL,
            open         numeric,
            high         numeric,
            low          numeric,
            close        numeric,
-           volume       bigint    NOT NULL DEFAULT 0,
-           trade_count  integer   NOT NULL DEFAULT 0,
-           sum_pv       numeric   NOT NULL DEFAULT 0,
+           volume       bigint      NOT NULL DEFAULT 0,
+           trade_count  integer     NOT NULL DEFAULT 0,
+           sum_pv       numeric     NOT NULL DEFAULT 0,
            vwap         numeric,
            PRIMARY KEY (symbol, bucket))""",
     """CREATE TABLE IF NOT EXISTS gold.fact_order_flow_1m (
-           symbol         text      NOT NULL,
-           bucket         timestamp NOT NULL,
-           trading_date   date      NOT NULL,
-           buy_volume     bigint    NOT NULL DEFAULT 0,
-           sell_volume    bigint    NOT NULL DEFAULT 0,
-           unknown_volume bigint    NOT NULL DEFAULT 0,
-           delta          bigint GENERATED ALWAYS AS (buy_volume - sell_volume) STORED,
-           cvd            bigint    NOT NULL DEFAULT 0,
+           symbol         text        NOT NULL,
+           bucket         timestamptz NOT NULL,
+           trading_date   date        NOT NULL,
+           buy_volume     bigint      NOT NULL DEFAULT 0,
+           sell_volume    bigint      NOT NULL DEFAULT 0,
+           unknown_volume bigint      NOT NULL DEFAULT 0,
            PRIMARY KEY (symbol, bucket))""",
     """CREATE TABLE IF NOT EXISTS gold.fact_quote_1m (
-           symbol          text      NOT NULL,
-           bucket          timestamp NOT NULL,
-           trading_date    date      NOT NULL,
-           last_time_vn    timestamp NOT NULL,
+           symbol          text        NOT NULL,
+           bucket          timestamptz NOT NULL,
+           trading_date    date        NOT NULL,
+           last_time       timestamptz NOT NULL,
            bid_price       numeric,
            bid_qty         bigint,
            offer_price     numeric,
@@ -51,11 +57,11 @@ TABLES = [
            depth_imbalance numeric,
            PRIMARY KEY (symbol, bucket))""",
     """CREATE TABLE IF NOT EXISTS gold.fact_foreign_flow_1m (
-           symbol            text      NOT NULL,
-           bucket            timestamp NOT NULL,
-           trading_date      date      NOT NULL,
-           investor_type     text      NOT NULL DEFAULT '',
-           last_time_vn      timestamp NOT NULL,
+           symbol            text        NOT NULL,
+           bucket            timestamptz NOT NULL,
+           trading_date      date        NOT NULL,
+           investor_type     text        NOT NULL DEFAULT '',
+           last_time         timestamptz NOT NULL,
            total_buy_volume  bigint,
            total_buy_amount  bigint,
            total_sell_volume bigint,
@@ -70,12 +76,13 @@ TABLES = [
 HYPERTABLES = ("gold.fact_candle_1m", "gold.fact_order_flow_1m",
                "gold.fact_quote_1m", "gold.fact_foreign_flow_1m")
 
-CAGG_FRAMES = {"5m": "5 minutes", "15m": "15 minutes"}    
+CAGG_FRAMES = {"5m": "5 minutes", "15m": "15 minutes"}
 FLOW_FRAMES = {"5m": "5 minutes", "15m": "15 minutes", "1h": "1 hour"}
 
 
 def _cagg_ddl(name, interval):
     # Phải chạy NGOÀI transaction. materialized_only = false -> vẫn real-time.
+    # Khung 5m/15m/1h căn theo UTC trùng khớp giờ VN vì VN lệch đúng 7 giờ nguyên (không DST).
     return f"""CREATE MATERIALIZED VIEW IF NOT EXISTS gold.cagg_candle_{name}
         WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
         SELECT symbol, time_bucket('{interval}', bucket) AS bucket,
@@ -107,20 +114,31 @@ def _candle_view(name, group_expr, bucket_expr):
 
 
 def _flow_view(name, group_expr, bucket_expr):
+    """Order flow theo khung `name`: gộp buy/sell/unknown rồi tính
+    delta = buy - sell và cvd = tổng lũy kế delta, reset theo ngày giao dịch.
+    Cửa sổ tính trên cả ngày, nên lọc bucket (vd $__timeFilter) vẫn cho CVD đúng;
+    hãy luôn lọc thêm symbol và trading_date để Postgres đẩy điều kiện xuống trước cửa sổ."""
     return f"""CREATE OR REPLACE VIEW gold.v_order_flow_{name} AS
-        SELECT symbol, {bucket_expr} AS bucket, min(trading_date) AS trading_date,
-               sum(buy_volume) AS buy_volume, sum(sell_volume) AS sell_volume,
-               sum(unknown_volume) AS unknown_volume, sum(delta) AS delta,
-               last(cvd, bucket) AS cvd
-        FROM gold.fact_order_flow_1m
-        GROUP BY symbol, {group_expr}"""
+        WITH b AS (
+            SELECT symbol, {bucket_expr} AS bucket, min(trading_date) AS trading_date,
+                   sum(buy_volume)::bigint AS buy_volume,
+                   sum(sell_volume)::bigint AS sell_volume,
+                   sum(unknown_volume)::bigint AS unknown_volume
+            FROM gold.fact_order_flow_1m
+            GROUP BY symbol, {group_expr})
+        SELECT symbol, bucket, trading_date, buy_volume, sell_volume, unknown_volume,
+               buy_volume - sell_volume AS delta,
+               sum(buy_volume - sell_volume) OVER (
+                   PARTITION BY symbol, trading_date ORDER BY bucket)::bigint AS cvd
+        FROM b"""
 
 
 def _symbol_view(name):
+    # ma5 / ma15: trung bình trượt 5 và 15 nến của khung `name` (cần đủ số nến mới có giá trị).
     return f"""CREATE OR REPLACE VIEW gold.v_symbol_{name} AS
         SELECT symbol, bucket, trading_date, close, volume, vwap,
-               CASE WHEN count(*) OVER w5  = 5  THEN round(avg(close) OVER w5, 3)  END AS symbol_5m,
-               CASE WHEN count(*) OVER w15 = 15 THEN round(avg(close) OVER w15, 3) END AS symbol_15m
+               CASE WHEN count(*) OVER w5  = 5  THEN round(avg(close) OVER w5, 3)  END AS ma5,
+               CASE WHEN count(*) OVER w15 = 15 THEN round(avg(close) OVER w15, 3) END AS ma15
         FROM (SELECT c.symbol, c.bucket, c.trading_date, c.close, c.volume, c.vwap
               FROM gold.cagg_candle_{name} c
               JOIN gold.dim_symbol d ON d.symbol = c.symbol
@@ -130,13 +148,13 @@ def _symbol_view(name):
 
 
 def _views():
-    views = []
+    views = [_flow_view("1m", "bucket", "bucket")]
     for name, interval in FLOW_FRAMES.items():
         expr = f"time_bucket('{interval}', bucket)"
         views.append(_flow_view(name, expr, expr))
     views += [_candle_view("1h", "time_bucket('1 hour', bucket)", "time_bucket('1 hour', bucket)"),
-              _candle_view("1d", "trading_date", "trading_date::timestamp"),
-              _flow_view("1d", "trading_date", "trading_date::timestamp")]
+              _candle_view("1d", "trading_date", DAY_TS),
+              _flow_view("1d", "trading_date", DAY_TS)]
     views += [_symbol_view(name) for name in CAGG_FRAMES]
     views += [
         """CREATE OR REPLACE VIEW gold.v_latest_candle AS
@@ -150,6 +168,7 @@ def _views():
                   sum(sum_pv) OVER s / nullif(sum(volume) OVER s, 0) AS session_vwap
            FROM gold.fact_candle_1m
            WINDOW s AS (PARTITION BY symbol, trading_date ORDER BY bucket)""",
+        # Số liệu ngoại là LŨY KẾ trong phiên: lấy giá trị cuối của phút rồi LAG để ra lượng từng phút.
         """CREATE OR REPLACE VIEW gold.v_foreign_flow_1m AS
            SELECT symbol, bucket, trading_date, investor_type,
                   total_buy_volume  - coalesce(lag(total_buy_volume)  OVER w, 0) AS buy_volume,
@@ -187,4 +206,7 @@ def create_gold(conn):
         conn.execute(_cagg_policy(name))
     with conn.transaction():
         for ddl in _views():
+            # View không chứa dữ liệu nên drop rồi tạo lại: CREATE OR REPLACE không cho đổi tập cột.
+            view_name = re.search(r"VIEW (gold\.\w+)", ddl).group(1)
+            conn.execute(f"DROP VIEW IF EXISTS {view_name}")
             conn.execute(ddl)

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -29,30 +29,41 @@ def clean(value):
     return value.strip() if isinstance(value, str) else value
 
 
-def to_vn(text):
-    return datetime.fromisoformat(text).astimezone(VN) if text else None
+def parse_utc(text):
+    """Chuỗi ISO -> datetime UTC có múi giờ. Chuỗi không ghi offset được coi là UTC
+    (các trường thời gian của raw đều là UTC), không phụ thuộc múi giờ của máy chạy."""
+    if not text:
+        return None
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
 
 
-def to_local_text(moment):
-    """Giờ VN dạng chuỗi không kèm offset, để lưu vào cột timestamp (không múi giờ)."""
-    return moment.replace(tzinfo=None).isoformat() if moment else None
+def to_iso(moment):
+    """datetime có múi giờ -> chuỗi ISO kèm offset (+00:00), để lưu vào cột timestamptz."""
+    return moment.isoformat() if moment else None
 
 
 def normalize(record):
-    """Bản ghi thô -> dict sạch, hoặc None nếu không dùng được."""
+    """Bản ghi thô -> dict sạch, hoặc None nếu không dùng được.
+
+    Quy ước thời gian: mọi thời điểm lưu UTC thực (timestamptz);
+    trading_date là ngày giao dịch tính theo giờ VN.
+    """
     payload = clean(pick(record, "payload") or {})
     topic = pick(record, "topic")
     symbol = str(pick(record, "ma") or payload.get("symbol") or "").upper()
-    event_time, receive_time, sdk_time = (to_vn(pick(record, k)) for k in ("san", "nhan", "sdk"))
-    time_vn = event_time or receive_time
-    if not symbol or not time_vn:
+    event_time, receive_time, sdk_time = (parse_utc(pick(record, k)) for k in ("san", "nhan", "sdk"))
+    time = event_time or receive_time
+    if not symbol or not time:
         return None
     row = {"topic": topic, "symbol": symbol,
-           "time_vn": to_local_text(time_vn),
-           "trading_date": time_vn.date().isoformat(),
+           "time": to_iso(time),
+           "trading_date": time.astimezone(VN).date().isoformat(),
            "time_source": "exchange" if event_time else "collector",
-           "received_time_vn": to_local_text(receive_time),
-           "sdk_time_vn": to_local_text(sdk_time),
+           "received_time": to_iso(receive_time),
+           "sdk_time": to_iso(sdk_time),
            "sequence_number": pick(record, "stt")}
     if topic not in FIELDS:                               # chưa có mẫu: giữ payload đã làm sạch
         row["data"] = payload

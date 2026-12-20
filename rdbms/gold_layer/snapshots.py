@@ -1,28 +1,31 @@
 from datetime import datetime
+from zoneinfo import ZoneInfo
+
+VN = ZoneInfo("Asia/Ho_Chi_Minh")
 
 QUOTE_SQL = """
-INSERT INTO gold.fact_quote_1m (symbol, bucket, trading_date, last_time_vn, bid_price, bid_qty,
+INSERT INTO gold.fact_quote_1m (symbol, bucket, trading_date, last_time, bid_price, bid_qty,
     offer_price, offer_qty, mid_price, spread, spread_bps, bid_depth, offer_depth, depth_imbalance)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (symbol, bucket) DO UPDATE SET
-    last_time_vn = EXCLUDED.last_time_vn, bid_price = EXCLUDED.bid_price, bid_qty = EXCLUDED.bid_qty,
+    last_time = EXCLUDED.last_time, bid_price = EXCLUDED.bid_price, bid_qty = EXCLUDED.bid_qty,
     offer_price = EXCLUDED.offer_price, offer_qty = EXCLUDED.offer_qty, mid_price = EXCLUDED.mid_price,
     spread = EXCLUDED.spread, spread_bps = EXCLUDED.spread_bps, bid_depth = EXCLUDED.bid_depth,
     offer_depth = EXCLUDED.offer_depth, depth_imbalance = EXCLUDED.depth_imbalance
-WHERE gold.fact_quote_1m.last_time_vn <= EXCLUDED.last_time_vn
+WHERE gold.fact_quote_1m.last_time <= EXCLUDED.last_time
 """
 
 FOREIGN_SQL = """
-INSERT INTO gold.fact_foreign_flow_1m (symbol, bucket, trading_date, investor_type, last_time_vn,
+INSERT INTO gold.fact_foreign_flow_1m (symbol, bucket, trading_date, investor_type, last_time,
     total_buy_volume, total_buy_amount, total_sell_volume, total_sell_amount,
     order_limit_qty, buy_possible_qty)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (symbol, bucket, investor_type) DO UPDATE SET
-    last_time_vn = EXCLUDED.last_time_vn,
+    last_time = EXCLUDED.last_time,
     total_buy_volume = EXCLUDED.total_buy_volume, total_buy_amount = EXCLUDED.total_buy_amount,
     total_sell_volume = EXCLUDED.total_sell_volume, total_sell_amount = EXCLUDED.total_sell_amount,
     order_limit_qty = EXCLUDED.order_limit_qty, buy_possible_qty = EXCLUDED.buy_possible_qty
-WHERE gold.fact_foreign_flow_1m.last_time_vn <= EXCLUDED.last_time_vn
+WHERE gold.fact_foreign_flow_1m.last_time <= EXCLUDED.last_time
 """
 
 
@@ -30,10 +33,16 @@ def _minute(moment):
     return moment.replace(second=0, microsecond=0)
 
 
+def _to_vn(row):
+    """row['time'] là chuỗi ISO UTC -> datetime giờ VN có múi giờ,
+    để bucket.date() là ngày giao dịch theo giờ VN."""
+    return datetime.fromisoformat(row["time"]).astimezone(VN)
+
+
 def _latest_per_key(rows, key_of):
     latest = {}
     for row in rows:
-        moment = datetime.fromisoformat(row["time_vn"])
+        moment = _to_vn(row)
         key = key_of(row, _minute(moment))
         if key not in latest or moment >= latest[key][0]:
             latest[key] = (moment, row)
